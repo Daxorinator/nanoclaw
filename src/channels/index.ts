@@ -8,5 +8,5 @@
 
 import './cli.js';
 import './discord.js';
-// Local customization; see the module header.
-import './discord-links.js';
+// Local customization (not a channel); see the module header.
+import './local/discord-links.js';

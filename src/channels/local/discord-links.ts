@@ -7,7 +7,7 @@
  * its URL, so links show up as literal bracket text. This renders
  * `label: url` instead; Discord autolinks plain URLs on its own.
  *
- * It lives in its own module, imported from the channels barrel, because
+ * It lives in its own module, imported from the channels barrel by path (a folder in the path keeps the updater's channel detection from mistaking it for a channel skill), because
  * `/update-nanoclaw` replaces `discord.ts` with the channels-branch copy on
  * every update. Patching the converter's prototype reaches every adapter
  * instance, since the adapter calls `this.nodeToDiscordMarkdown` recursively.

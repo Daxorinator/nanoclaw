@@ -3,7 +3,7 @@
  * Self-registers on import.
  */
 import { cardToDiscordPayload, createDiscordAdapter } from '@chat-adapter/discord';
-import { getNodeChildren, isLinkNode, parseMarkdown, walkAst } from 'chat';
+import { parseMarkdown, walkAst } from 'chat';
 
 import * as askQuestion from './ask-question.js';
 
@@ -152,40 +152,6 @@ export function clearButtonsOnCardEdits(adapter: ReturnType<typeof createDiscord
   };
 }
 
-/** A Chat SDK markdown AST node, as the link helpers take it. */
-type MarkdownNode = Parameters<typeof isLinkNode>[0];
-
-/**
- * Discord's plain message content (unlike Slack's mrkdwn) never renders
- * `[text](url)` as a clickable link — that masked-link syntax only works
- * inside embeds. @chat-adapter/discord's markdown converter emits it
- * unconditionally, so every link we send shows up as literal bracket text.
- * Render a bare, autolinkable URL instead — Discord autolinks plain URLs
- * (trimming a trailing unmatched ")") without any special markup needed.
- */
-export function discordSafeLinkText(linkText: string, url: string): string {
-  const trimmed = linkText.trim();
-  if (!trimmed || trimmed === url) return url;
-  return `${trimmed}: ${url}`;
-}
-
-function patchLinkRendering(adapter: ReturnType<typeof createDiscordAdapter>): void {
-  const a = adapter as unknown as {
-    formatConverter: { nodeToDiscordMarkdown: (node: MarkdownNode) => string };
-  };
-  const converter = a.formatConverter;
-  const orig = converter.nodeToDiscordMarkdown.bind(converter);
-  converter.nodeToDiscordMarkdown = (node: MarkdownNode): string => {
-    if (isLinkNode(node)) {
-      const linkText = getNodeChildren(node)
-        .map((child) => converter.nodeToDiscordMarkdown(child))
-        .join('');
-      return discordSafeLinkText(linkText, node.url);
-    }
-    return orig(node);
-  };
-}
-
 registerChannelAdapter('discord', {
   factory: () => {
     const env = readEnvFile(['DISCORD_BOT_TOKEN', 'DISCORD_PUBLIC_KEY', 'DISCORD_APPLICATION_ID']);
@@ -208,7 +174,6 @@ registerChannelAdapter('discord', {
       return edit(...args);
     };
     unwrapForwards(discordAdapter);
-    patchLinkRendering(discordAdapter);
     clearButtonsOnCardEdits(discordAdapter);
     return createChatSdkBridge({
       adapter: discordAdapter,

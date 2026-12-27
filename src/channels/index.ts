@@ -9,4 +9,6 @@
 import './cli.js';
 import './discord.js';
 // Local customization (not a channel); see the module header.
-import './local/discord-links.js';
+// Disabled 2026-12-27 to test whether Discord renders adapter 4.41.1's
+// [text](url) links natively; re-enable by uncommenting.
+// import './local/discord-links.js';

@@ -80,7 +80,7 @@ Each channel skill has a `## Channel Info` structured section with: type, termin
 
 ### 4. ~~Verify Step Channel Auth Check~~ ✅
 
-`setup/verify.ts` checks all channel tokens: DISCORD_BOT_TOKEN, TELEGRAM_BOT_TOKEN, SLACK_BOT_TOKEN+SLACK_APP_TOKEN, GITHUB_TOKEN, LINEAR_API_KEY, GCHAT_CREDENTIALS, TEAMS_APP_ID+TEAMS_APP_PASSWORD, WEBEX_BOT_TOKEN, MATRIX_ACCESS_TOKEN, RESEND_API_KEY, WHATSAPP_ACCESS_TOKEN, IMESSAGE_ENABLED, plus WhatsApp Baileys auth dir.
+`setup/verify.ts` checks all channel tokens: DISCORD_BOT_TOKEN, TELEGRAM_BOT_TOKEN, SLACK_BOT_TOKEN+SLACK_APP_TOKEN (Socket Mode) or SLACK_BOT_TOKEN+SLACK_SIGNING_SECRET (webhook), GITHUB_TOKEN, LINEAR_API_KEY, GCHAT_CREDENTIALS, TEAMS_APP_ID+TEAMS_APP_PASSWORD, WEBEX_BOT_TOKEN, MATRIX_ACCESS_TOKEN, RESEND_API_KEY, WHATSAPP_ACCESS_TOKEN, IMESSAGE_ENABLED, plus WhatsApp Baileys auth dir.
 
 ### 5. Agent-Shared Session Mode ✅
 
@@ -124,6 +124,6 @@ Channel adapter → routeInbound() → resolve messaging_group → resolve agent
 | `src/host-sweep.ts` | Syncs processing_ack, stale detection, recurrence |
 | `src/container-runner.ts` | Spawns containers; leases + revokes the session's gateway contribution |
 | `setup/register.ts` | Creates entities (agent_group, messaging_group, wiring) |
-| `setup/templates.ts` | Template discovery + first-agent stamping through `ncl groups create --template` |
+| `setup/templates.ts` | First-agent stamping through `ncl groups create --template` (library discovery: `src/templates/library.ts`) |
 | `setup/verify.ts` | Checks central DB for registered groups |
 | `container/agent-runner/src/mailbox/sqlite/connection.ts` | SQLite driver's two-DB connection layer |

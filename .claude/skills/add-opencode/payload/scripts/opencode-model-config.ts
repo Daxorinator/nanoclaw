@@ -7,26 +7,82 @@ import { buildGatewayManagedStub } from '../src/providers/opencode-auth-stub.js'
 
 const MAX_MODEL_DISCOVERY_BYTES = 1024 * 1024;
 
+// On Linux host.docker.internal is the bridge gateway, where a local model may be bound;
+// Docker Desktop's bridge sits in a VM, so loopback follows.
+export function hostAddressesForContainers(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== 'linux') return ['127.0.0.1'];
+  let gateway: string | undefined;
+  try {
+    const output = execFileSync(
+      CONTAINER_RUNTIME_BIN,
+      ['network', 'inspect', 'bridge', '--format', '{{range .IPAM.Config}}{{.Gateway}} {{end}}'],
+      { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    gateway = output.split(/\s+/).find((address) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(address));
+  } catch {
+    // No bridge information: loopback is the only candidate.
+  }
+  return [...new Set([...(gateway ? [gateway] : []), '127.0.0.1'])];
+}
+
 /** Probe a container-facing OpenAI-compatible URL from the host setup process. */
 export async function discoverLocalModelIds(
   baseUrl: string,
   fetchImpl: typeof fetch = globalThis.fetch,
   apiKey?: string,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<string[]> {
   const url = new URL(baseUrl);
-  if (url.hostname === 'host.docker.internal') url.hostname = '127.0.0.1';
   url.pathname = `${url.pathname.replace(/\/$/, '')}/models`;
   url.search = '';
   url.hash = '';
+  const hosts = url.hostname === 'host.docker.internal' ? hostAddressesForContainers(platform) : [url.hostname];
+  let lastError: unknown;
+  for (const host of hosts) {
+    url.hostname = host;
+    try {
+      return await listModels(new URL(url), fetchImpl, apiKey);
+    } catch (error) {
+      // Only an address that never answered moves on; any HTTP answer is final.
+      // Callers read the original failure (and its cause) for the reason they show.
+      const original = error instanceof NoAnswer ? error.cause : error;
+      if (!(error instanceof NoAnswer) || host === hosts[hosts.length - 1]) throw original;
+      lastError = original;
+    }
+  }
+  throw lastError;
+}
 
+/** No response at all: refused, unreachable, or silent until the timeout. */
+class NoAnswer extends Error {}
+const CONNECT_ERRORS = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+async function listModels(url: URL, fetchImpl: typeof fetch, apiKey?: string): Promise<string[]> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
-    const response = await fetchImpl(url, {
-      signal: controller.signal,
-      redirect: 'error',
-      ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        signal: controller.signal,
+        redirect: 'error',
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+      });
+    } catch (error) {
+      const code = (error as { cause?: { code?: unknown } })?.cause?.code;
+      if ((error as Error)?.name === 'AbortError' || (typeof code === 'string' && CONNECT_ERRORS.has(code)))
+        throw new NoAnswer((error as Error).message, { cause: error });
+      throw error;
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const declaredLength = Number(response.headers.get('content-length'));
     if (Number.isFinite(declaredLength) && declaredLength > MAX_MODEL_DISCOVERY_BYTES) {
@@ -127,9 +183,11 @@ export function discoverRuntimeModels(provider: string, refresh = false, chatgpt
   return models;
 }
 
-function answer<T>(value: T | symbol): T {
+// Exclude<T, symbol>, not T | symbol: clack 1.6+ types the cancel value as its
+// own unique symbol, so T would otherwise infer as string | unique symbol.
+function answer<T>(value: T): Exclude<T, symbol> {
   if (p.isCancel(value)) throw new Error('Model selection cancelled; settings unchanged.');
-  return value as T;
+  return value as Exclude<T, symbol>;
 }
 
 export async function chooseOpenCodeModel(provider: string, models: string[], current?: string): Promise<string> {

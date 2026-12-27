@@ -23,6 +23,10 @@
  *        and so never writes a heartbeat — still ages out instead of
  *        living forever (see decideStuckAction's grace-period comment).
  *
+ *        Deferred while there is fresh work: a message claimed within the
+ *        claim tolerance, or due unclaimed messages that all arrived within
+ *        it, so a new message does not stop the container about to answer it.
+ *
  *     2. Message-scoped stuck: for each 'processing' row, tolerance =
  *        max(60s, current_bash_timeout_ms_if_Bash_running). If
  *        (claim_age > tolerance) AND (heartbeat_mtime <= status_changed)
@@ -34,6 +38,7 @@ import fs from 'fs';
 import { getSessionClaim } from './db/coordination.js';
 import { getSession, isTaskThread, updateSession } from './db/sessions.js';
 import { getAgentGroup } from './db/agent-groups.js';
+import { ABSOLUTE_CEILING_MS_RAW, CLAIM_STUCK_MS_RAW } from './config.js';
 import { log } from './log.js';
 import { heartbeatPath, withExistingMailboxSession } from './session-manager.js';
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
@@ -41,13 +46,35 @@ import { requestWake } from './request-wake.js';
 import type { Session } from './types.js';
 import type { ContainerState, InboundMailbox, OutboundMailbox } from './mailbox/index.js';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// One global env override per timer, read once at host start like every other
+// NANOCLAW_* setting. Anything that is not a whole number of ms inside
+// [min, 24 h] is refused with a warning and the built-in default is used.
+function envOverrideMs(name: string, raw: string, defaultMs: number, minMs: number): number {
+  if (raw === '') return defaultMs;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (Number.isNaN(parsed) || parsed < minMs || parsed > DAY_MS) {
+    log.warn(`Ignoring ${name}=${raw}: expected an integer between ${minMs} and ${DAY_MS} ms; using ${defaultMs}`);
+    return defaultMs;
+  }
+  return parsed;
+}
+
 // Absolute idle ceiling for a running container. If the heartbeat file hasn't
 // been touched in this long, the container is either stuck or doing genuinely
-// nothing — kill and restart on the next inbound.
-export const ABSOLUTE_CEILING_MS = 30 * 60 * 1000;
+// nothing — kill and restart on the next inbound. Override with
+// NANOCLAW_ABSOLUTE_CEILING_MS (60 s .. 24 h).
+export const ABSOLUTE_CEILING_MS = envOverrideMs(
+  'NANOCLAW_ABSOLUTE_CEILING_MS',
+  ABSOLUTE_CEILING_MS_RAW,
+  30 * 60 * 1000,
+  60 * 1000,
+);
 // Stuck tolerance window applied per 'processing' claim — "did we see any
-// signs of life since this message was claimed?"
-export const CLAIM_STUCK_MS = 60 * 1000;
+// signs of life since this message was claimed?" Override with
+// NANOCLAW_CLAIM_STUCK_MS (10 s .. 24 h).
+export const CLAIM_STUCK_MS = envOverrideMs('NANOCLAW_CLAIM_STUCK_MS', CLAIM_STUCK_MS_RAW, 60 * 1000, 10 * 1000);
 const MAX_TRIES = 5;
 const BACKOFF_BASE_MS = 5000;
 
@@ -67,9 +94,18 @@ export function decideStuckAction(args: {
   containerStartedAtMs?: number; // fallback when heartbeat file absent
   containerState: ContainerState | null;
   claims: Array<{ messageId: string; statusChanged: string }>;
+  /** Due trigger messages the container has not claimed yet. */
+  unclaimedDue?: Array<{ messageId: string; dueSince: string }>;
 }): StuckDecision {
-  const { now, heartbeatMtimeMs, containerStartedAtMs, containerState, claims } = args;
+  const { now, heartbeatMtimeMs, containerStartedAtMs, containerState, claims, unclaimedDue = [] } = args;
   const declaredBashMs = bashTimeoutMs(containerState);
+  const tolerance = Math.max(CLAIM_STUCK_MS, declaredBashMs ?? 0);
+  const isFresh = (iso: string): boolean => {
+    const at = Date.parse(iso);
+    if (Number.isNaN(at)) return false;
+    const age = now - at;
+    return age >= 0 && age <= tolerance;
+  };
 
   // Ceiling check prefers the heartbeat file's mtime. A freshly-spawned
   // container hasn't had any SDK activity yet so no heartbeat file exists —
@@ -91,12 +127,16 @@ export function decideStuckAction(args: {
   if (effectiveHeartbeatMs !== 0) {
     const heartbeatAge = now - effectiveHeartbeatMs;
     const ceiling = Math.max(ABSOLUTE_CEILING_MS, declaredBashMs ?? 0);
-    if (heartbeatAge > ceiling) {
+    // Fresh work defers the ceiling. All unclaimed messages must be fresh, so
+    // new arrivals cannot keep alive a container that is not picking work up.
+    const freshWork =
+      claims.some((c) => isFresh(c.statusChanged)) ||
+      (unclaimedDue.length > 0 && unclaimedDue.every((m) => isFresh(m.dueSince)));
+    if (heartbeatAge > ceiling && !freshWork) {
       return { action: 'kill-ceiling', heartbeatAgeMs: heartbeatAge, ceilingMs: ceiling };
     }
   }
 
-  const tolerance = Math.max(CLAIM_STUCK_MS, declaredBashMs ?? 0);
   for (const claim of claims) {
     const claimedAt = Date.parse(claim.statusChanged);
     if (Number.isNaN(claimedAt)) continue;
@@ -248,22 +288,26 @@ async function enforceRunningContainerSla(
     return { ...claim, statusChanged: new Date(incarnationStartMs).toISOString() };
   });
 
+  const claimedIds = new Set(gatedClaims.map((c) => c.messageId));
   const decision = decideStuckAction({
     now: Date.now(),
     heartbeatMtimeMs: gatedHeartbeatMs,
     containerStartedAtMs: getContainerStartedAtMs(session.id),
     containerState: outDb.getContainerState(),
     claims: gatedClaims,
+    unclaimedDue: inDb.getDueInboundMessages().filter((m) => !claimedIds.has(m.messageId)),
   });
 
   if (decision.action === 'ok') return;
 
   if (decision.action === 'kill-ceiling') {
-    log.warn('Killing container past absolute ceiling', {
-      sessionId: session.id,
-      heartbeatAgeMs: decision.heartbeatAgeMs,
-      ceilingMs: decision.ceilingMs,
-    });
+    // Most ceiling kills reap an idle container; warn only when one cuts off a claimed message.
+    const fields = { sessionId: session.id, heartbeatAgeMs: decision.heartbeatAgeMs, ceilingMs: decision.ceilingMs };
+    if (gatedClaims.length === 0) {
+      log.info('Stopping idle container past absolute ceiling', fields);
+    } else {
+      log.warn('Killing container past absolute ceiling', { ...fields, claimsInFlight: gatedClaims.length });
+    }
     killContainer(session.id, 'absolute-ceiling');
     resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
     return;

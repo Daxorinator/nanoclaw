@@ -12,15 +12,17 @@ must stay inside this directory — absolute paths, `~`, and `../` escapes are
 rejected. Override the location with `NANOCLAW_TEMPLATES_DIR=/another/local/path`
 (a local path only — never a URL).
 
-To use a template from the public registry
-([`nanocoai/nanoclaw-templates`](https://github.com/nanocoai/nanoclaw-templates)),
-clone or download it yourself and copy the chosen template *into this folder*,
-then stamp from the local copy. There is no remote fetch — templates are only
-ever resolved from here.
+Templates from the public library
+([`nanocoai/nanoclaw-templates`](https://github.com/nanocoai/nanoclaw-templates))
+land here when you pick one in setup or an agent creates one with
+`create_agent`; you can also copy one in yourself. Stamping only ever reads
+from this folder. Everything here except this README is gitignored, so a
+fetched template never blocks an update.
 
 ## Anatomy of a template
 
-A template is an [Agent Plugins 1.0.0](https://agent-plugins.org) directory.
+A template is an [Agent Plugins](https://agent-plugins.org) 1.0.0 or 1.1.0
+directory.
 Only `plugin.json` is required; it identifies the plugin and marks the folder
 as a template. Any conformant plugin stamps — including a persona-less
 third-party one (its skills and MCP servers load; the NanoClaw-only slots stay

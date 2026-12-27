@@ -5,6 +5,7 @@ import { getUndeliveredMessages } from './db/messages-out.js';
 import { stripHarnessTagArtifacts } from './harness-tag-strip.js';
 import { processQuery } from './poll-loop.js';
 import type { AgentQuery, ProviderEvent } from './providers/types.js';
+import { GENERIC_FAILURE_NOTICE } from './formatter.js';
 
 beforeEach(() => {
   initTestSessionDb();
@@ -87,6 +88,18 @@ describe('stripHarnessTagArtifacts', () => {
   it('leaves text without any tags unchanged', () => {
     expect(stripHarnessTagArtifacts('a perfectly normal reply')).toBe('a perfectly normal reply');
   });
+
+  it('allows whitespace before the closing bracket', () => {
+    expect(stripHarnessTagArtifacts('ok\n<invoke name="Bash" >\n</parameter\n>')).toBe('ok');
+  });
+
+  // About 150 characters of this once stalled a delivery for seconds.
+  it('does not backtrack exponentially on crafted output', () => {
+    const text = '<invoke ' + ' ><invoke '.repeat(200);
+    const started = performance.now();
+    expect(stripHarnessTagArtifacts(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
 });
 
 // Delivery boundaries exercised through the real processQuery path:
@@ -127,7 +140,7 @@ describe('harness tag artifacts stripped from deliveries (wiring)', () => {
 
     const out = getUndeliveredMessages();
     expect(out).toHaveLength(1);
-    expect(JSON.parse(out[0].content).text).toBe('The agent run failed. Check the logs for details.');
+    expect(JSON.parse(out[0].content).text).toBe(GENERIC_FAILURE_NOTICE);
     // No re-wrap nudge — an error result must not re-hammer the gateway.
     expect(pushes).toHaveLength(0);
   });

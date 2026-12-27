@@ -1,5 +1,5 @@
 /**
- * ncl — chat with your NanoClaw agent from the terminal.
+ * Terminal chat with your NanoClaw agent (`pnpm run chat`).
  *
  * Usage:
  *   pnpm run chat                 # interactive chat window (Claude Code-style)
@@ -10,6 +10,9 @@
  * stream — one JSON object per line each way — so interactive mode is just
  * the one-shot connection kept open, with replies printed as they arrive
  * instead of exiting after the first quiet gap.
+ *
+ * Exit codes: 0 reply, 2 socket unreachable, 3 no reply,
+ * 4 a reply was the runner's failure notice (the agent run failed).
  *
  * Preconditions: NanoClaw host service running, an agent group wired to
  * `cli/local` via `/init-first-agent` or `/manage-channels`.
@@ -22,8 +25,19 @@ import kleur from 'kleur';
 
 import { DATA_DIR } from '../src/config.js';
 
+// Same field the CLI channel forwards; src/channels/cli.test.ts pins the copies.
+const FAILURE_NOTICE_FIELD = 'failureNotice';
+// Machine mode for the setup ping: echo each socket line as-is, so the ping
+// reads the failure flag and text without parsing display output.
+const RAW_LINES = process.env.NANOCLAW_CHAT_RAW_LINES === '1';
 const SILENCE_MS = 2000; // one-shot mode: exit after this much quiet time following the first reply
-const TOTAL_TIMEOUT_MS = 120_000; // one-shot mode: hard stop
+// One-shot mode: hard stop before the first reply. The setup ping sets its own:
+// it keeps waiting for a slow first reply as long as the user chooses to.
+const timeoutOverride = Number(process.env.NANOCLAW_CHAT_TIMEOUT_MS);
+const TOTAL_TIMEOUT_MS =
+  Number.isInteger(timeoutOverride) && timeoutOverride > 0 && timeoutOverride <= 2 ** 31 - 1
+    ? timeoutOverride
+    : 120_000;
 
 function socketPath(): string {
   return path.join(DATA_DIR, 'cli.sock');
@@ -32,7 +46,7 @@ function socketPath(): string {
 function reportConnectionError(err: NodeJS.ErrnoException): void {
   if (err.code === 'ENOENT' || err.code === 'ECONNREFUSED') {
     console.error(`NanoClaw daemon not reachable at ${socketPath()}.`);
-    console.error('Start the service (launchctl/systemd) before running ncl.');
+    console.error('Start the service (launchctl/systemd) before running `pnpm run chat`.');
   } else {
     console.error('CLI socket error:', err);
   }
@@ -47,6 +61,7 @@ function runOneShot(text: string): void {
   });
 
   let firstReplySeen = false;
+  let failureNoticeSeen = false;
   let silenceTimer: NodeJS.Timeout | null = null;
   let hardTimer: NodeJS.Timeout | null = null;
 
@@ -54,7 +69,7 @@ function runOneShot(text: string): void {
     if (silenceTimer) clearTimeout(silenceTimer);
     silenceTimer = setTimeout(() => {
       socket.end();
-      process.exit(0);
+      process.exit(failureNoticeSeen ? 4 : 0);
     }, SILENCE_MS);
   }
 
@@ -80,8 +95,9 @@ function runOneShot(text: string): void {
       try {
         const msg = JSON.parse(line);
         if (typeof msg.text === 'string') {
-          process.stdout.write(msg.text + '\n');
+          process.stdout.write((RAW_LINES ? line : msg.text) + '\n');
           firstReplySeen = true;
+          if (msg[FAILURE_NOTICE_FIELD] === true) failureNoticeSeen = true;
           if (hardTimer) {
             clearTimeout(hardTimer);
             hardTimer = null;
@@ -97,7 +113,7 @@ function runOneShot(text: string): void {
   socket.on('close', () => {
     if (silenceTimer) clearTimeout(silenceTimer);
     if (hardTimer) clearTimeout(hardTimer);
-    process.exit(firstReplySeen ? 0 : 3);
+    process.exit(!firstReplySeen ? 3 : failureNoticeSeen ? 4 : 0);
   });
 }
 

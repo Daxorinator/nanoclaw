@@ -1,7 +1,9 @@
 /**
  * `ncl dropped-messages` must expose every reason the router and access gate
- * record. Unknown-sender drops are tagged `unknown_sender_<policy>`, so the
- * enum is derived from UNKNOWN_SENDER_POLICIES and cannot fall behind it.
+ * record, and nothing the host never writes. Unknown-sender drops are tagged
+ * `unknown_sender_<policy>`, so the enum is derived from
+ * UNKNOWN_SENDER_POLICIES and cannot fall behind it — except `public`, which
+ * admits every sender before the gate records a drop.
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
@@ -18,7 +20,8 @@ import { UNKNOWN_SENDER_POLICIES } from '../../types.js';
 import { registerResourceHelpCommands } from '../commands/help.js';
 import { dispatch } from '../dispatch.js';
 import { getResource } from '../crud.js';
-import { DROPPED_MESSAGE_REASONS } from './dropped-messages.js';
+// Side-effect import: registers the `dropped-messages-*` commands.
+import './dropped-messages.js';
 
 registerResourceHelpCommands();
 
@@ -31,15 +34,15 @@ describe('dropped-messages CLI reason enum', () => {
     await closeDb();
   });
 
-  it('derives one unknown_sender_* reason per unknown-sender policy', () => {
+  it('accepts every reason the host records, and not unknown_sender_public', () => {
     const column = getResource('dropped-messages')!.columns.find((c) => c.name === 'reason')!;
-    expect(column.enum).toBe(DROPPED_MESSAGE_REASONS);
-    expect(DROPPED_MESSAGE_REASONS).toEqual([
+    expect(column.enum).toEqual([
       'no_agent_wired',
       'no_agent_engaged',
-      ...UNKNOWN_SENDER_POLICIES.map((policy) => `unknown_sender_${policy}`),
+      'unknown_sender_strict',
+      'unknown_sender_request_approval',
+      'unknown_sender_decline_notify',
     ]);
-    expect(DROPPED_MESSAGE_REASONS).toContain('unknown_sender_decline_notify');
   });
 
   it('lists a decline_notify drop recorded the way the access gate records it', async () => {
@@ -62,9 +65,13 @@ describe('dropped-messages CLI reason enum', () => {
     expect((resp.data as Array<{ platform_id: string }>).map((r) => r.platform_id)).toEqual(['dm-1']);
   });
 
-  it('help lists unknown_sender_decline_notify as a reason value', async () => {
+  it('help lists the recorded unknown_sender_* reasons and not unknown_sender_public', async () => {
     const resp = await dispatch({ id: 'req-2', command: 'dropped-messages-help', args: {} }, { caller: 'host' });
     if (!resp.ok) throw new Error(resp.error.message);
-    expect(String(resp.data)).toContain('unknown_sender_decline_notify');
+    const help = String(resp.data);
+    expect(help).toContain('unknown_sender_strict');
+    expect(help).toContain('unknown_sender_request_approval');
+    expect(help).toContain('unknown_sender_decline_notify');
+    expect(help).not.toContain('unknown_sender_public');
   });
 });

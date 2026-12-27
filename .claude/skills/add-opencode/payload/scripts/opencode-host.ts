@@ -8,7 +8,9 @@ import * as p from '@clack/prompts';
 
 import { pathToFileURL } from 'url';
 
-export const OPENCODE_HOST_INSTALL_VERSION = '1.18.25';
+export const OPENCODE_HOST_INSTALL_VERSION = '1.19.6';
+// Oldest host CLI with the maintenance `--prompt` option.
+export const OPENCODE_HOST_MIN_VERSION = '1.18.25';
 
 function managedBinary(root: string): string {
   return path.join(root, 'data', 'host-harness', 'opencode', 'node_modules', '.bin', 'opencode');
@@ -57,7 +59,7 @@ export function findHostOpenCode(root: string): { binary: string; version: strin
     const installed = version(binary, root);
     if (
       installed &&
-      compareVersions(installed, OPENCODE_HOST_INSTALL_VERSION) >= 0 &&
+      compareVersions(installed, OPENCODE_HOST_MIN_VERSION) >= 0 &&
       (!selected || compareVersions(installed, selected.version) > 0) &&
       supportsMaintenancePrompt(binary, root)
     )
@@ -66,9 +68,20 @@ export function findHostOpenCode(root: string): { binary: string; version: strin
   return selected;
 }
 
-function run(binary: string, args: string[], root: string): Promise<'exited' | 'failed' | 'unavailable'> {
+/**
+ * OpenCode allows edits and commands by default. OPENCODE_PERMISSION merges
+ * after the global and project config, so maintenance sessions ask first.
+ */
+export const MAINTENANCE_PERMISSION = JSON.stringify({ edit: 'ask', bash: 'ask' });
+
+function run(
+  binary: string,
+  args: string[],
+  root: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<'exited' | 'failed' | 'unavailable'> {
   return new Promise((resolve) => {
-    const child = spawn(binary, args, { cwd: root, stdio: 'inherit' });
+    const child = spawn(binary, args, env ? { cwd: root, stdio: 'inherit', env } : { cwd: root, stdio: 'inherit' });
     child.once('error', () => resolve('unavailable'));
     child.once('close', (code) => resolve(code === 0 ? 'exited' : 'failed'));
   });
@@ -143,7 +156,7 @@ export const hostOpenCode = {
     const args = contextFile
       ? ['--prompt', `Read ${JSON.stringify(contextFile)} and follow the maintenance request inside it.`]
       : [];
-    return run(binary, args, root);
+    return run(binary, args, root, { ...process.env, OPENCODE_PERMISSION: MAINTENANCE_PERMISSION });
   },
 };
 
